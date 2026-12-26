@@ -1,8 +1,12 @@
-# attachment-replace（Sunbird 插件原型 0.1.1）
+# attachment-replace（Sunbird 插件 0.2.0）
 
-右鍵自己訊息 →「替換附件…」→（多附件時先選要換哪個）→ 選本機新檔案 →
-確認 → 舊附件被新檔案原地替換：位置順序、說明文字（description）、
-劇透（spoiler）狀態保留，訊息文字不動。
+右鍵自己訊息有兩個動作：
+
+- 「替換附件…」→（多附件時先選要換哪個）→ 選本機新檔案 → 確認 →
+  舊附件被新檔案原地替換：位置順序、說明文字（description）、
+  劇透（spoiler）狀態保留，訊息文字不動。
+- 「新增附件…」→ 選本機檔案 → 確認 → 新附件加到訊息附件最後
+  （原本沒有附件的訊息也可以；上限 10 個，達上限時選單列不顯示）。
 
 ## 組成
 
@@ -68,7 +72,7 @@ DLL 託管在 GitHub Release：
   判斷作者與附件）。
 - 不處理貼圖、embed 圖片、Components V2 以 `attachment://` 引用的
   檔案（換名後引用可能失效）。
-- 一次換一個附件；不支援新增/刪除附件（只做替換）。
+- 一次換或加一個附件；不支援刪除附件。
 
 ## 建置 DLL
 
@@ -80,6 +84,11 @@ DLL 託管在 GitHub Release：
   `native/dist/attachment-replace-native.dll`。
 
 ## 版本紀錄
+
+- 0.2.0：新增「新增附件…」：把本機檔案加到自己訊息的附件最後
+  （無附件訊息也可，上限 10 個）。DLL 不變。
+  Add "Add attachment…": append a local file to your own message
+  (works on messages without attachments; 10 max). DLL unchanged.
 
 - 0.1.1：修正上傳後讀取訊息被拒（單則訊息 GET 對使用者 session 回
   403），改從訊息清單重讀，讀不到時用選單的快取清單繼續。DLL 不變。
