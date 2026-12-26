@@ -122,7 +122,7 @@ async function run() {
   };
   chooseQueue = [1, 0]; // attachment index 1, then confirm 替換
   discordHandlers = {
-    get: () => okJson(message),
+    get: () => okJson([message]),
     post: () => okJson({ attachments: [{ id: "999", upload_url: "https://up.invalid/x", upload_filename: "up/new.png" }] }),
     patch: () => okJson({ id: "500" }),
   };
@@ -130,7 +130,7 @@ async function run() {
   const methods = calls.discord.map((c) => c.method + " " + c.path);
   assert.deepStrictEqual(methods, [
     "POST /channels/100/attachments",
-    "GET /channels/100/messages/500",
+    "GET /channels/100/messages?around=500&limit=5",
     "PATCH /channels/100/messages/500",
   ]);
   const slotReq = calls.discord[0].body;
@@ -192,7 +192,7 @@ async function run() {
   reset();
   chooseQueue = [0];
   discordHandlers = {
-    get: () => okJson({ id: "500", author: { id: "42" }, attachments: [{ id: "77", filename: "other.txt" }] }),
+    get: () => okJson([{ id: "500", author: { id: "42" }, attachments: [{ id: "77", filename: "other.txt" }] }]),
     post: () => okJson({ attachments: [{ id: "999", upload_url: "https://up.invalid/x", upload_filename: "up/new.png" }] }),
     patch: () => { throw new Error("must not patch"); },
   };
@@ -203,6 +203,22 @@ async function run() {
   });
   assert(!calls.discord.some((c) => c.method === "PATCH"));
   assert(calls.log.some((l) => l.includes("已不在這則訊息上")));
+
+  // 6) re-read fails (403): fall back to cached list, PATCH still sent
+  reset();
+  chooseQueue = [0];
+  discordHandlers = {
+    get: () => ({ ok: false, status: 403, json: () => ({}) }),
+    post: () => okJson({ attachments: [{ id: "999", upload_url: "https://up.invalid/x", upload_filename: "up/new.png" }] }),
+    patch: () => okJson({ id: "500" }),
+  };
+  await flow.onPress({
+    channelId: "100", messageId: "500", currentUserId: "42",
+    message: { id: "500", author: { id: "42" },
+               attachments: [{ id: "1", filename: "old.png", size: 10 }] },
+  });
+  assert(calls.discord.some((c) => c.method === "PATCH"), "fallback patches");
+  assert(calls.log.some((l) => l.includes("cached attachment list")));
 
   fs.unlinkSync(tmpFile);
   console.log("all attachment-replace mock tests passed");
