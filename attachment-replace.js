@@ -1,7 +1,7 @@
 // @name attachment-replace
-// @description Replace a single attachment on your own message: right-click the message, pick the attachment, choose a local file (native library), and the old attachment is swapped in place, keeping order, description and spoiler state.
-// @version 0.1.1
-// @author Muse
+// @description Replace a single attachment on your own message, or add a new one: right-click the message, choose a local file (native library), and the attachment is swapped in place (keeping order, description and spoiler state) or appended.
+// @version 0.2.0
+// @author Muse 貞德
 // @permissions discord-read discord-write native
 "use strict";
 (() => {
@@ -48,6 +48,18 @@
     });
   }
 
+  const MAX_ATTACHMENTS = 10;
+
+  // Build the PATCH list for adding: every existing attachment stays as
+  // {id}, the freshly uploaded file is appended at the end.
+  function buildAddAttachmentsList(existing, uploaded) {
+    return (existing || []).map((a) => ({ id: String(a.id) })).concat([{
+      id: String(uploaded.id),
+      filename: uploaded.filename,
+      uploaded_filename: uploaded.uploaded_filename,
+    }]);
+  }
+
   // Snowflake-shaped id for the upload slot, like the client generates.
   function slotId(nowMs, rand) {
     const ms = BigInt(Math.max(0, Math.floor(nowMs) - 1420070400000));
@@ -55,11 +67,22 @@
     return String((ms << 22n) | inc);
   }
 
-  function isOwnMessageWithAttachments(ctx) {
+  function isOwnMessage(ctx) {
     const msg = ctx && ctx.message;
     if (!msg || !ctx.currentUserId) return false;
-    if (!msg.author || String(msg.author.id) !== String(ctx.currentUserId)) return false;
-    return Array.isArray(msg.attachments) && msg.attachments.length > 0;
+    return !!(msg.author && String(msg.author.id) === String(ctx.currentUserId));
+  }
+
+  function isOwnMessageWithAttachments(ctx) {
+    if (!isOwnMessage(ctx)) return false;
+    const atts = ctx.message.attachments;
+    return Array.isArray(atts) && atts.length > 0;
+  }
+
+  function canAddAttachment(ctx) {
+    if (!isOwnMessage(ctx)) return false;
+    const atts = ctx.message.attachments;
+    return !Array.isArray(atts) || atts.length < MAX_ATTACHMENTS;
   }
 
   // ---- flow ----
@@ -102,11 +125,11 @@
     }
   }
 
-  async function replaceAttachment(ctx, target) {
+  async function editAttachments(ctx, mode, target) {
     const channelId = ctx.channelId;
     const messageId = ctx.messageId;
-    log("start message=" + messageId + " target=" + target.id +
-      " (" + target.filename + ")");
+    log("start mode=" + mode + " message=" + messageId +
+      (target ? " target=" + target.id + " (" + target.filename + ")" : ""));
 
     const lib = await loadNative();
 
@@ -117,12 +140,18 @@
     }
     log("picked " + picked.filename + " (" + picked.size + " bytes)");
 
-    // Destructive: confirm before any Discord request is sent.
-    const choice = await phoenix.ui.choose({
+    // Confirm before any Discord request is sent. Replacing is
+    // destructive; adding only appends, but still edits the message.
+    const choice = await phoenix.ui.choose(mode === "replace" ? {
       title: "替換附件",
       message: "將以「" + picked.filename + "」替換「" + target.filename +
         "」。舊附件會被永久移除，無法復原；訊息會顯示「已編輯」，附件連結也會改變。",
       options: ["替換", "取消"],
+    } : {
+      title: "新增附件",
+      message: "將把「" + picked.filename + "」加到這則訊息的附件最後。" +
+        "訊息會顯示「已編輯」。",
+      options: ["新增", "取消"],
     });
     if (choice !== 0) { log("confirm cancelled"); return; }
 
@@ -160,14 +189,23 @@
     if (!fresh) log("using cached attachment list from the menu");
     const existing = (fresh && fresh.attachments) ||
       (ctx.message && ctx.message.attachments) || [];
-    if (!existing.some((a) => String(a.id) === String(target.id))) {
-      throw new Error("原附件已不在這則訊息上，已中止（新檔案未掛上）");
-    }
-    const attachments = buildAttachmentsList(existing, target.id, {
+    const uploadedEntry = {
       id: slot.id,
       filename: picked.filename,
       uploaded_filename: slot.upload_filename,
-    });
+    };
+    let attachments;
+    if (mode === "replace") {
+      if (!existing.some((a) => String(a.id) === String(target.id))) {
+        throw new Error("原附件已不在這則訊息上，已中止（新檔案未掛上）");
+      }
+      attachments = buildAttachmentsList(existing, target.id, uploadedEntry);
+    } else {
+      if (existing.length >= MAX_ATTACHMENTS) {
+        throw new Error("附件已達上限 " + MAX_ATTACHMENTS + " 個，已中止（新檔案未掛上）");
+      }
+      attachments = buildAddAttachmentsList(existing, uploadedEntry);
+    }
     log("patching attachments " + JSON.stringify(attachments.map((a) => a.id)));
 
     const patchRes = await phoenix.discord.patch(
@@ -177,10 +215,12 @@
       throw new Error("替換失敗（HTTP " + patchRes.status + "）");
     }
     log("done");
-    toast("附件已替換為 " + picked.filename);
+    toast(mode === "replace"
+      ? "附件已替換為 " + picked.filename
+      : "已新增附件 " + picked.filename);
   }
 
-  async function onPress(ctx) {
+  async function onReplacePress(ctx) {
     try {
       if (!phoenix.native) {
         toast("native 權限還沒接受：重新啟用插件並在警告對話框按接受");
@@ -216,10 +256,38 @@
         }
         target = attachments[idx];
       }
-      await replaceAttachment(ctx, target);
+      await editAttachments(ctx, "replace", target);
     } catch (e) {
       logError(String(e && e.message || e));
       toast("替換附件失敗，看 console 的 attachment-replace log");
+    }
+  }
+
+  async function onAddPress(ctx) {
+    try {
+      if (!phoenix.native) {
+        toast("native 權限還沒接受：重新啟用插件並在警告對話框按接受");
+        log("phoenix.native missing (not accepted yet)");
+        return;
+      }
+      let msg = ctx.message;
+      if (!msg) msg = await fetchMessage(ctx.channelId, ctx.messageId);
+      if (!msg || !msg.author ||
+          String(msg.author.id) !== String(ctx.currentUserId)) {
+        toast("只能替換自己訊息的附件");
+        log("not own message, abort");
+        return;
+      }
+      if ((msg.attachments || []).length >= MAX_ATTACHMENTS) {
+        toast("附件已達上限 " + MAX_ATTACHMENTS + " 個");
+        log("attachment limit reached, abort");
+        return;
+      }
+      await editAttachments(
+        Object.assign({}, ctx, { message: msg }), "add", null);
+    } catch (e) {
+      logError(String(e && e.message || e));
+      toast("新增附件失敗，看 console 的 attachment-replace log");
     }
   }
 
@@ -230,13 +298,25 @@
         try { return isOwnMessageWithAttachments(ctx); }
         catch (e) { logError("visible failed: " + (e && e.message)); return false; }
       },
-      onPress,
+      onPress: onReplacePress,
+    });
+    phoenix.ui.addMessageAction({
+      label: "新增附件…",
+      visible(ctx) {
+        try { return canAddAttachment(ctx); }
+        catch (e) { logError("visible failed: " + (e && e.message)); return false; }
+      },
+      onPress: onAddPress,
     });
     log("loaded");
   }
 
   // Node mock tests only; undefined in QuickJS.
   if (typeof module !== "undefined" && module.exports) {
-    module.exports = { buildAttachmentsList, slotId, isOwnMessageWithAttachments, onPress };
+    module.exports = {
+      buildAttachmentsList, buildAddAttachmentsList, slotId,
+      isOwnMessageWithAttachments, canAddAttachment,
+      onPress: onReplacePress, onAddPress, MAX_ATTACHMENTS,
+    };
   }
 })();
