@@ -1,6 +1,6 @@
 // @name attachment-replace
 // @description Replace a single attachment on your own message: right-click the message, pick the attachment, choose a local file (native library), and the old attachment is swapped in place, keeping order, description and spoiler state.
-// @version 0.1.0
+// @version 0.1.1
 // @author Muse
 // @permissions discord-read discord-write native
 "use strict";
@@ -81,11 +81,25 @@
     return JSON.parse(reply || "{}");
   }
 
+  // Single-message GET is bot-only: a user session gets HTTP 403 (seen
+  // on-client 2026-12-26, after the upload had already succeeded). Read
+  // through the message list around the target instead, and return null
+  // on any failure so callers can fall back to the cached message.
   async function fetchMessage(channelId, messageId) {
-    const res = await phoenix.discord.get(
-      "/channels/" + channelId + "/messages/" + messageId);
-    if (!res.ok) throw new Error("讀取訊息失敗（HTTP " + res.status + "）");
-    return res.json();
+    try {
+      const res = await phoenix.discord.get(
+        "/channels/" + channelId + "/messages?around=" + messageId + "&limit=5");
+      if (!res.ok) {
+        log("re-read message list failed (HTTP " + res.status + ")");
+        return null;
+      }
+      const list = res.json();
+      if (!Array.isArray(list)) return null;
+      return list.find((m) => String(m.id) === String(messageId)) || null;
+    } catch (e) {
+      log("re-read message failed: " + (e && e.message));
+      return null;
+    }
   }
 
   async function replaceAttachment(ctx, target) {
@@ -143,7 +157,9 @@
     // Re-read the message so attachments added/removed since the menu
     // opened are not silently dropped by a stale list.
     const fresh = await fetchMessage(channelId, messageId);
-    const existing = (fresh && fresh.attachments) || [];
+    if (!fresh) log("using cached attachment list from the menu");
+    const existing = (fresh && fresh.attachments) ||
+      (ctx.message && ctx.message.attachments) || [];
     if (!existing.some((a) => String(a.id) === String(target.id))) {
       throw new Error("原附件已不在這則訊息上，已中止（新檔案未掛上）");
     }
