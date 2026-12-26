@@ -1,4 +1,4 @@
-# attachment-replace（Sunbird 插件原型 0.1.0）
+# attachment-replace（Sunbird 插件原型 0.1.1）
 
 右鍵自己訊息 →「替換附件…」→（多附件時先選要換哪個）→ 選本機新檔案 →
 確認 → 舊附件被新檔案原地替換：位置順序、說明文字（description）、
@@ -81,6 +81,12 @@ PATCH 這條路徑在一般 Discord 客戶端有先例（Vencord AddAttachments�
   `native/dist/attachment-replace-native.dll`。
 
 ## 版本紀錄
+
+- 0.1.1：修正上傳後讀取訊息被拒（單則訊息 GET 對使用者 session 回
+  403），改從訊息清單重讀，讀不到時用選單的快取清單繼續。DLL 不變。
+  Fix the post-upload message re-read being rejected (single-message
+  GET returns 403 for user sessions); re-read via the message list and
+  fall back to the cached list. DLL unchanged.
 
 - 0.1.0：原型。訊息選單替換單一附件（多附件先選），保留順序/說明/劇透，
   執行前確認。
