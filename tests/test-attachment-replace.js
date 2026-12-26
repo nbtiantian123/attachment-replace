@@ -7,6 +7,7 @@ const assert = require("assert");
 const path = require("path");
 
 let action = null;
+let actions = [];
 let calls = null;
 let chooseQueue = [];
 let nativeReplies = {};
@@ -33,7 +34,7 @@ global.phoenix = {
       calls.choose.push(opts);
       return chooseQueue.length ? chooseQueue.shift() : -1;
     },
-    addMessageAction: (opts) => { action = opts; },
+    addMessageAction: (opts) => { action = opts; actions.push(opts); },
   },
   native: {
     load: async () => 7,
@@ -52,8 +53,8 @@ global.phoenix = {
 
 reset();
 const plugin = require(path.join(__dirname, "..", "attachment-replace.js"));
-assert(action, "message action registered");
-assert.strictEqual(action.label, "替換附件…");
+assert.strictEqual(actions.length, 2, "two message actions registered");
+assert.deepStrictEqual(actions.map((a) => a.label), ["替換附件…", "新增附件…"]);
 
 // ---- pure payload assembly ----
 
@@ -81,6 +82,24 @@ const plain = plugin.buildAttachmentsList(
   [{ id: "1", filename: "a.txt" }], "1",
   { id: "9", filename: "b.txt", uploaded_filename: "up/b.txt" });
 assert(!("description" in plain[0]) && !("is_spoiler" in plain[0]));
+
+// add list: existing kept as {id}, new appended at end; empty stays single
+assert.deepStrictEqual(
+  plugin.buildAddAttachmentsList(
+    [{ id: "1", filename: "a.txt" }, { id: "2", filename: "b.png" }],
+    { id: "9", filename: "new.png", uploaded_filename: "up/new.png" }),
+  [{ id: "1" }, { id: "2" },
+   { id: "9", filename: "new.png", uploaded_filename: "up/new.png" }]);
+assert.deepStrictEqual(
+  plugin.buildAddAttachmentsList([], { id: "9", filename: "n", uploaded_filename: "u" }),
+  [{ id: "9", filename: "n", uploaded_filename: "u" }]);
+assert.strictEqual(plugin.canAddAttachment(
+  { currentUserId: "42", message: { author: { id: "42" }, attachments: [] } }), true);
+assert.strictEqual(plugin.canAddAttachment(
+  { currentUserId: "42", message: { author: { id: "42" },
+    attachments: Array.from({ length: 10 }, (_, i) => ({ id: String(i) })) } }), false);
+assert.strictEqual(plugin.canAddAttachment(
+  { currentUserId: "42", message: { author: { id: "43" }, attachments: [] } }), false);
 
 // slot id is a numeric string
 assert(/^\d+$/.test(plugin.slotId(1798298381000, 0.5)));
@@ -219,6 +238,67 @@ async function run() {
   });
   assert(calls.discord.some((c) => c.method === "PATCH"), "fallback patches");
   assert(calls.log.some((l) => l.includes("cached attachment list")));
+
+  // 7) add to a message with attachments: appended, others kept
+  reset();
+  chooseQueue = [0]; // confirm 新增
+  discordHandlers = {
+    get: () => okJson([{ id: "500", author: { id: "42" },
+      attachments: [{ id: "1", filename: "a.txt" }, { id: "2", filename: "b.png" }] }]),
+    post: () => okJson({ attachments: [{ id: "999", upload_url: "https://up.invalid/x", upload_filename: "up/new.png" }] }),
+    patch: () => okJson({ id: "500" }),
+  };
+  await flow.onAddPress({
+    channelId: "100", messageId: "500", currentUserId: "42",
+    message: { id: "500", author: { id: "42" },
+               attachments: [{ id: "1", filename: "a.txt" }, { id: "2", filename: "b.png" }] },
+  });
+  assert.deepStrictEqual(calls.discord[2].body, {
+    attachments: [{ id: "1" }, { id: "2" },
+      { id: "999", filename: "new.png", uploaded_filename: "up/new.png" }],
+  });
+  assert(calls.toast.some((t) => t.includes("已新增附件")));
+
+  // 8) add to a message with no attachments
+  reset();
+  chooseQueue = [0];
+  discordHandlers = {
+    get: () => okJson([{ id: "500", author: { id: "42" }, attachments: [] }]),
+    post: () => okJson({ attachments: [{ id: "999", upload_url: "https://up.invalid/x", upload_filename: "up/new.png" }] }),
+    patch: () => okJson({ id: "500" }),
+  };
+  await flow.onAddPress({
+    channelId: "100", messageId: "500", currentUserId: "42",
+    message: { id: "500", author: { id: "42" }, attachments: [] },
+  });
+  assert.deepStrictEqual(calls.discord[2].body, {
+    attachments: [{ id: "999", filename: "new.png", uploaded_filename: "up/new.png" }],
+  });
+
+  // 9) add at the 10-attachment limit: refused before pick/requests
+  reset();
+  await flow.onAddPress({
+    channelId: "100", messageId: "500", currentUserId: "42",
+    message: { id: "500", author: { id: "42" },
+      attachments: Array.from({ length: 10 }, (_, i) => ({ id: String(i), filename: i + ".txt" })) },
+  });
+  assert.strictEqual(calls.discord.length, 0);
+  assert.strictEqual(calls.native.length, 0);
+  assert(calls.toast.some((t) => t.includes("上限")));
+
+  // 10) cancel add at confirm: no Discord request
+  reset();
+  chooseQueue = [1];
+  discordHandlers = {
+    get: () => { throw new Error("must not be called"); },
+    post: () => { throw new Error("must not be called"); },
+    patch: () => { throw new Error("must not be called"); },
+  };
+  await flow.onAddPress({
+    channelId: "100", messageId: "500", currentUserId: "42",
+    message: { id: "500", author: { id: "42" }, attachments: [] },
+  });
+  assert.strictEqual(calls.discord.length, 0);
 
   fs.unlinkSync(tmpFile);
   console.log("all attachment-replace mock tests passed");
